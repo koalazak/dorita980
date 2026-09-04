@@ -110,14 +110,40 @@ function checkV2 () {
     if (data.length <= 7) {
       console.log('Error getting password. Follow the instructions and try again.');
     } else {
-      console.log('Password=> ' + new Buffer(data).slice(sliceFrom).toString() + ' <= Yes, all this string.');
+      console.log('Password=> ' + extractPassword(data, sliceFrom) + ' <= Yes, all this string.');
       console.log('Use this credentials in dorita980 lib :)');
     }
     client.end();
     process.exit(0);
   });
 
-  client.setEncoding('utf-8');
+  // NOTE: setEncoding removed so `data` arrives as a Buffer we can inspect for
+  // the header framing rather than assuming a fixed byte offset.
+}
+
+// The reply is framed as: 0xf0 <len> <5-byte echo of the magic packet> <password>.
+// The echo is always `efcc3b29` + a 1-byte status. The header length has differed
+// across firmware: older robots put the password at offset 13, but newer i-series
+// units on daredevil firmware use a 7-byte header, so a hardcoded offset of 13
+// silently truncates the password (dropping its leading bytes) and the resulting
+// credential fails MQTT auth with "bad username or password" — which looks
+// exactly like a mis-timed button press, so it is easy to misdiagnose.
+//
+// We locate the echo and take everything after it (firmware-agnostic). If that
+// slice does not look like a clean printable-ASCII password we fall back to the
+// historical fixed offset, so older firmware behaves exactly as before: on those
+// robots bytes 7..12 are binary header and fail the printable check.
+function extractPassword (data, fallbackSliceFrom) {
+  const echo = Buffer.from('efcc3b29', 'hex');
+  const idx = data.indexOf(echo);
+  if (idx >= 0) {
+    let pw = data.slice(idx + echo.length + 1); // skip echo + 1 status byte
+    if (pw.length && pw[pw.length - 1] === 0) pw = pw.slice(0, -1); // strip trailing NUL
+    if (pw.length && /^[\x20-\x7e]+$/.test(pw.toString('latin1'))) {
+      return pw.toString();
+    }
+  }
+  return data.slice(fallbackSliceFrom).toString();
 }
 
 console.log('Make sure your robot is on the Home Base and powered on (green lights on). Then press and hold the HOME button (or DOCK+SPOT on some models) on your robot until it plays a series of tones (about 2 seconds). Release the button and your robot will flash WIFI light.');
